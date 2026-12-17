@@ -1,0 +1,83 @@
+
+---
+- name: Prechecks before server patching
+  hosts: AWS_Servers
+  become: yes
+  gather_facts: yes
+  any_errors_fatal: true
+
+  tasks:
+
+    - name: Check operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+        fail_msg: "Precheck failed: Server is not Ubuntu."
+        success_msg: "Operating system check passed."
+
+    - name: Check root filesystem space
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_mounts
+            | selectattr('mount', 'equalto', '/')
+            | map(attribute='size_available')
+            | first | default(0)) > 2147483648
+        fail_msg: "Precheck failed: Less than 2 GB free on root filesystem."
+        success_msg: "Root filesystem space check passed."
+
+    - name: Check for incomplete package installations
+      ansible.builtin.command: dpkg --audit
+      register: dpkg_audit
+      changed_when: false
+
+    - name: Validate package manager status
+      ansible.builtin.assert:
+        that:
+          - dpkg_audit.stdout | trim == ""
+        fail_msg: "Precheck failed: Incomplete package installation detected."
+        success_msg: "Package manager check passed."
+
+    - name: Report precheck status
+      ansible.builtin.debug:
+        msg: "All prechecks passed on {{ inventory_hostname }}."
+
+
+- name: Patch AWS Ubuntu servers
+  hosts: AWS_Servers
+  become: yes
+  gather_facts: yes
+  serial: 1
+  any_errors_fatal: true
+
+  tasks:
+
+    - name: Refresh APT package cache
+      ansible.builtin.apt:
+        update_cache: yes
+        cache_valid_time: 0
+
+    - name: Install available package updates
+      ansible.builtin.apt:
+        upgrade: safe
+      register: patch_result
+
+    - name: Display patching result
+      ansible.builtin.debug:
+        msg: >-
+          Patching completed on {{ inventory_hostname }}.
+          Packages changed: {{ patch_result.changed }}
+
+    - name: Check whether reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_status
+
+    - name: Report reboot requirement
+      ansible.builtin.debug:
+        msg: >-
+          {% if reboot_status.stat.exists %}
+          Reboot required. Manual approval needed.
+          {% else %}
+          Reboot is not currently indicated.
+          {% endif %}
